@@ -103,6 +103,12 @@ encryption) is out of scope here.
    absence produces the exact same generic prerequisite-check failure as
    missing IIS entirely; nothing in the Setup wizard names it directly.
 
+   Older Microsoft guidance for this same prerequisite set also lists
+   `Web-Metabase` (IIS 6 Metabase Compatibility). This build didn't need it
+   on Windows Server 2025, but if the Web Console page still blocks on a
+   seemingly-complete feature list, add it and retry before assuming the
+   problem is something else entirely.
+
 3. Run `Setup.exe` from the installation media and choose **Install** →
    select **Management server** and **Operations console** (and
    **Web console**, if step 2's prerequisites are in place, and
@@ -166,31 +172,31 @@ encryption) is out of scope here.
    ```powershell
    $infPath = 'C:\opsmgr-cert-request.inf'
    @'
-[Version]
-Signature="$Windows NT$"
+   [Version]
+   Signature="$Windows NT$"
 
-[NewRequest]
-Subject = "CN=opsmgr.myhomelab.hv.lab"
-KeySpec = 1
-KeyLength = 2048
-Exportable = TRUE
-MachineKeySet = TRUE
-SMIME = FALSE
-PrivateKeyArchive = FALSE
-UserProtected = FALSE
-UseExistingKeySet = FALSE
-ProviderName = "Microsoft RSA SChannel Cryptographic Provider"
-ProviderType = 12
-RequestType = PKCS10
-KeyUsage = 0xa0
+   [NewRequest]
+   Subject = "CN=opsmgr.myhomelab.hv.lab"
+   KeySpec = 1
+   KeyLength = 2048
+   Exportable = TRUE
+   MachineKeySet = TRUE
+   SMIME = FALSE
+   PrivateKeyArchive = FALSE
+   UserProtected = FALSE
+   UseExistingKeySet = FALSE
+   ProviderName = "Microsoft RSA SChannel Cryptographic Provider"
+   ProviderType = 12
+   RequestType = PKCS10
+   KeyUsage = 0xa0
 
-[Extensions]
-2.5.29.17 = "{text}"
-_continue_ = "dns=opsmgr.myhomelab.hv.lab&"
+   [Extensions]
+   2.5.29.17 = "{text}"
+   _continue_ = "dns=opsmgr.myhomelab.hv.lab&"
 
-[RequestAttributes]
-CertificateTemplate = WebServerManualSAN
-'@ | Set-Content -Path $infPath
+   [RequestAttributes]
+   CertificateTemplate = WebServerManualSAN
+   '@ | Set-Content -Path $infPath
 
    certreq -new $infPath 'C:\opsmgr-cert-request.req'
    certreq -submit -config '-' 'C:\opsmgr-cert-request.req' 'C:\opsmgr-cert.cer'
@@ -226,8 +232,13 @@ setup. Worth confirming it's actually there if this box's firewall policy
 is GPO-managed:
 
 ```powershell
-Get-NetFirewallRule -DisplayGroup "System Center Operations Manager" | Select-Object DisplayName, Enabled
+Get-NetFirewallPortFilter | Where-Object LocalPort -eq 5723 | Get-NetFirewallRule | Select-Object DisplayName, Enabled
 ```
+
+(Query by the port itself rather than a specific `-DisplayGroup` name;
+the exact display-group string SCOM Setup uses isn't guaranteed to match
+across versions, and a typo'd group name silently returns nothing instead
+of erroring.)
 
 This doesn't cover everything, though: outbound 5723 from each *agent*
 (hardened baselines and third-party host firewalls can silently block it,
@@ -244,17 +255,25 @@ this lab's default-Windows-Firewall setup.
 ## Step 2: Get the agent installer onto a share
 
 The agent MSI (`MOMAgent.msi`) ships in the SCOM installation media under
-`\Setup\AMD64\` (for x64 targets). Share it out from the management server so
-targets can pull it:
+`\agent\AMD64\` (for x64 targets), but the copy worth sharing out is the
+one already on the management server itself, under `...\Microsoft System
+Center\Operations Manager\Server\AgentManagement\amd64\`: it picks up any
+update rollup already applied to the management server, which the raw
+install media won't reflect.
 
 ```powershell
 New-Item -Path 'C:\SCOMAgent' -ItemType Directory -Force
-Copy-Item -Path '<install-media>\Setup\AMD64\MOMAgent.msi' -Destination 'C:\SCOMAgent\'
-New-SmbShare -Name 'SCOMAgent$' -Path 'C:\SCOMAgent' -ReadAccess 'Domain Computers'
+Copy-Item -Path '<management-server-install-path>\AgentManagement\amd64\MOMAgent.msi' -Destination 'C:\SCOMAgent\'
+New-SmbShare -Name 'SCOMAgent$' -Path 'C:\SCOMAgent' -ReadAccess 'Domain Computers', 'Authenticated Users'
 ```
 
 The `$` makes it a hidden share; targets can still reach it by full UNC
-path, it just won't show up in casual network browsing.
+path, it just won't show up in casual network browsing. **Grant both
+`Domain Computers` and `Authenticated Users`/an admins group**, not just
+`Domain Computers`: that group holds computer accounts, which covers
+deployments that run as SYSTEM (MECM's own context in Step 3a), but an
+interactive hand-install in Step 3b runs under the logged-on admin's own
+*user* token, which `Domain Computers` doesn't cover.
 
 ---
 
@@ -325,22 +344,30 @@ what the grant looked like.
 
 ### Step 3b: By hand, one machine at a time
 
+Run this **on the target machine**, not on the management server; the
+path below is the UNC path to the share from Step 2, since `C:\SCOMAgent`
+only exists locally on whichever box you built the share on.
+
 ```powershell
-$args = @(
-    '/i', 'C:\SCOMAgent\MOMAgent.msi', '/qn',
+$msiArgs = @(
+    '/i', '\\opsmgr01\SCOMAgent$\MOMAgent.msi', '/qn',
     'USE_SETTINGS_FROM_AD=0', 'USE_MANUALLY_SPECIFIED_SETTINGS=1',
     'MANAGEMENT_GROUP=SUPERLAB',
     'MANAGEMENT_SERVER_DNS=opsmgr01.myhomelab.hv.lab',
     'SECURE_PORT=5723', 'ACTIONS_USE_COMPUTER_ACCOUNT=1',
     'AcceptEndUserLicenseAgreement=1'
 ) -join ' '
-Start-Process msiexec.exe -ArgumentList $args -Wait
+$proc = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
+if ($proc.ExitCode -notin 0, 3010) { throw "msiexec failed: exit code $($proc.ExitCode)" }
 Get-Service HealthService | Select-Object Status
 ```
 
-`Status` should read `Running` and stay running; recheck it after 30
-seconds, since the "installs then immediately dies" failure mode from the
-missing flag above takes a few seconds to show itself.
+(`$msiArgs`, not `$args`: `$args` is a PowerShell automatic variable, and
+overwriting it can produce confusing behavior if this runs inside a
+function or script block elsewhere.) `Status` should read `Running` and
+stay running; recheck it after 30 seconds, since the "installs then
+immediately dies" failure mode from the missing flag above takes a few
+seconds to show itself.
 
 ---
 
@@ -376,7 +403,12 @@ outright rejected before they ever reach the pending queue: the target's
 own event log will show event 20000 ("A device which is not part of this
 management group has attempted to access this Health Service") and 26321
 ("An agent was rejected. Current security settings do not allow the
-automatic insertion of agents"). Fix with `Set-SCOMAgentApprovalSetting`.
+automatic insertion of agents"), both logged on the **management server**
+itself, not the target. Fix with:
+
+```powershell
+Set-SCOMAgentApprovalSetting -Pending
+```
 
 ---
 
@@ -399,10 +431,13 @@ and assuming failure means it was the wrong one.
    `Policies\Microsoft\Edge`) to the console's hostname.
 3. **NTLM loopback exemption**, if you're testing directly on the management
    server itself: add the console's hostname(s) to
-   `HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\BackConnectionHostNames`
+   `HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0\BackConnectionHostNames`
    (multi-string value, one hostname per line); without this, local
    loopback calls to the console over a name (not `localhost`) get a 401
-   from the NTLM loopback check regardless of credentials.
+   from the NTLM loopback check regardless of credentials. Note the key
+   path: `BackConnectionHostNames` is only read from under the `MSV1_0`
+   subkey (KB896861), not the plain `Lsa` key one level up; the latter is
+   where `DisableLoopbackCheck` lives, a different setting entirely.
 4. **`IIS_IUSRS` needs read on `redirection.config`**:
    ```powershell
    icacls 'C:\Windows\System32\inetsrv\config\redirection.config' /grant 'IIS_IUSRS:(R)'
@@ -446,8 +481,9 @@ Two built-in IIS tools get you past that wall without guessing.
 once configured:
 
 ```powershell
-Set-WebConfiguration -Filter "system.applicationHost/sites/siteDefaults/logFile" -Value @{
-    logExtFileFlags = "Date,Time,ClientIP,UserName,Method,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,TimeTaken"
+Set-WebConfiguration -Filter "system.applicationHost/sites/siteDefaults/logFile" `
+  -PSPath 'MACHINE/WEBROOT/APPHOST' -Value @{
+    logExtFileFlags = "Date,Time,ClientIP,UserName,Method,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,TimeTaken,Host,UserAgent,ServerPort,ServerIP"
 }
 ```
 
@@ -455,9 +491,14 @@ Reproduce the failing sign-in, then read the `sc-status`/`sc-substatus`/
 `sc-win32-status` triplet in the newest file under
 `C:\inetpub\logs\LogFiles\W3SVC1\`: `401.1` means a genuine credential
 problem (downstream of all six fixes above, not a config gap); `401.2`
-means Windows Authentication isn't enabled or negotiate is failing
-entirely (recheck fix #5); `401.5` means the web console's own WCF handler
-rejected the request (recheck fix #4 and fix #6).
+means Windows Authentication isn't enabled on the IIS site/application, or
+negotiate is failing entirely (check **IIS Manager → the site/application →
+Authentication**, or `Get-WebConfigurationProperty
+-Filter '/system.webServer/security/authentication/windowsAuthentication'
+-PSPath 'IIS:\Sites\Default Web Site\OperationsManager' -Name enabled`,
+not fix #5, which is about role membership, not IIS auth config); `401.5`
+means the web console's own WCF handler rejected the request (recheck
+fix #4 and fix #6).
 
 **Failed Request Tracing (FREB)**, if the status/substatus table still
 doesn't explain it or the failure is a 500 rather than a 401: captures a
@@ -466,13 +507,9 @@ full step-by-step trace of the request through every IIS/ASP.NET module:
 ```powershell
 Install-WindowsFeature -Name Web-Http-Tracing
 
-& "$env:windir\system32\inetsrv\appcmd.exe" set config "Default Web Site" `
-  -section:system.applicationHost/sites `
-  "/[name='Default Web Site'].traceFailedRequestsLogging.enabled:true" /commit:apphost
-
-& "$env:windir\system32\inetsrv\appcmd.exe" set config "Default Web Site/OperationsManager" `
-  -section:system.webServer/tracing/traceFailedRequests `
-  "/+[path='*',statusCodes='400-999']" /commit:apphost
+$appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
+& $appcmd configure trace "Default Web Site" /enablesite
+& $appcmd configure trace "Default Web Site/OperationsManager" /enable /path:* /statuscodes:400-999
 ```
 
 Reproduce the failure, then open the newest `.xml` file under
@@ -508,7 +545,7 @@ burns time on the wrong hypothesis.
 ## Step 7: Build functional groups
 
 Out of the box, the console shows every monitored computer as one flat
-list. This script builds seven role-based groups, each a singleton
+list. This script builds six role-based groups, each a singleton
 `ComputerGroup` populated by a regex match against the computer's FQDN, and
 bakes in one more fix you need regardless of how you get there (explained
 below the script). Adjust `$groups` to your own hostname conventions and
@@ -519,12 +556,12 @@ Import-Module OperationsManager -ErrorAction Stop
 New-SCOMManagementGroupConnection -ComputerName OPSMGR01.myhomelab.hv.lab -ErrorAction Stop
 
 $groups = @(
-    @{ Short = "DomainControllers";  DisplayName = "SUPERLAB - Domain Controllers";  Pattern = '^DC\d+\..*' }
-    @{ Short = "SQLServers";         DisplayName = "SUPERLAB - SQL Servers";         Pattern = '^SQL\d+\..*' }
-    @{ Short = "MECMServers";        DisplayName = "SUPERLAB - MECM Servers";        Pattern = '^MECM\d+\..*' }
-    @{ Short = "WSUSServers";        DisplayName = "SUPERLAB - WSUS Servers";        Pattern = '^WSUS\d+\..*' }
-    @{ Short = "RDSFarm";            DisplayName = "SUPERLAB - RDS Farm";            Pattern = '^RDS.*\..*' }
-    @{ Short = "CoreInfrastructure"; DisplayName = "SUPERLAB - Core Infrastructure"; Pattern = '^(DHCP01|FS01|NPS01)\..*' }
+    @{ Short = "DomainControllers";  DisplayName = "SUPERLAB - Domain Controllers";  Pattern = '(?i)^DC\d+\..*' }
+    @{ Short = "SQLServers";         DisplayName = "SUPERLAB - SQL Servers";         Pattern = '(?i)^SQL\d+\..*' }
+    @{ Short = "MECMServers";        DisplayName = "SUPERLAB - MECM Servers";        Pattern = '(?i)^MECM\d+\..*' }
+    @{ Short = "WSUSServers";        DisplayName = "SUPERLAB - WSUS Servers";        Pattern = '(?i)^WSUS\d+\..*' }
+    @{ Short = "RDSFarm";            DisplayName = "SUPERLAB - RDS Farm";            Pattern = '(?i)^RDS.*\..*' }
+    @{ Short = "CoreInfrastructure"; DisplayName = "SUPERLAB - Core Infrastructure"; Pattern = '(?i)^(DHCP01|FS01|NPS01)\..*' }
 )
 
 $classTypes = New-Object System.Collections.Generic.List[string]
@@ -559,7 +596,28 @@ foreach ($g in $groups) {
 "@)
     $displayStrings.Add("        <DisplayString ElementID=`"$classId`"><Name>$($g.DisplayName)</Name></DisplayString>")
 }
+```
 
+### The regex operator is case-sensitive, and reference versions are environment-specific
+
+Two things to get right before you run this against your own environment.
+First, `MatchesRegularExpression` is a plain .NET regex match, case-sensitive
+by default; the `(?i)` prefix on every pattern above is doing real work; drop
+it and a lowercase `dc01.myhomelab.hv.lab` silently fails to match `^DC\d+`.
+Second, every `<Reference>` version below has to be **at or below** whatever
+is actually imported in your management group, not copied verbatim from this
+post; `Import-SCOMManagementPack` fails validation if a reference asks for a
+newer version than what's installed. Pull your own real values first:
+
+```powershell
+'Microsoft.Windows.Library','System.Library','Microsoft.SystemCenter.Library','Microsoft.Windows.Server.2016.Discovery' |
+    ForEach-Object { Get-SCOMManagementPack -Name $_ | Select-Object Name, Version }
+```
+
+Adjust the four `<Version>` values below to match, then continue the same
+session/script:
+
+```powershell
 $mpXml = @"
 <?xml version="1.0" encoding="utf-8"?>
 <ManagementPack ContentReadable="true" SchemaVersion="2.0" OriginalSchemaVersion="1.1">
@@ -607,20 +665,33 @@ Import-SCOMManagementPack -Fullname $outPath
 
 **Why that override is in there**: before you build a single performance
 dashboard widget, check whether performance data actually exists.
-Processor/Memory/Disk counters depend on the
-`Microsoft.Windows.Server.OperatingSystem` class being discovered, and its
-CPU discovery rule is **disabled by default**. Without the override above,
-every one of your agents will show a health state but zero performance
-history, and every trend chart you build in Step 9 will be empty, not
-broken, just genuinely never going to have data. Confirm it worked:
+Processor performance counters depend on a CPU discovery that targets the
+`Microsoft.Windows.Server.10.0.OperatingSystem` class but populates a
+separate processor class underneath it, and that CPU discovery rule is
+**disabled by default**. Without the override above, every one of your
+agents will show a health state but zero processor performance history,
+and every CPU trend chart you build in Step 9 will be empty, not broken,
+just genuinely never going to have data.
+
+**Don't verify this by counting `OperatingSystem` instances.** That class
+is discovered for every agent regardless of this override, so its count
+is non-zero whether the fix worked or not and proves nothing either way.
+Check the processor class the discovery actually populates instead; find
+its exact name first (it varies slightly by management pack version), then
+count instances of it:
 
 ```powershell
-(Get-SCOMClassInstance -Class (Get-SCOMClass -Name 'Microsoft.Windows.Server.OperatingSystem')).Count
+Get-SCOMClass -Name '*Processor*' | Select-Object Name
+# then, with the matching class name from above:
+(Get-SCOMClassInstance -Class (Get-SCOMClass -Name '<matching-processor-class-name>')).Count
 ```
 
 Zero means the override didn't take (or needs more time to propagate; give
 it one discovery cycle, typically under an hour, before troubleshooting
 further). Non-zero and growing toward your agent count means it worked.
+Memory and total-CPU collection, by contrast, do target the `OperatingSystem`
+object directly and don't depend on this override at all, so if your
+dashboard only needs those, this gotcha doesn't apply to it.
 
 ### CPU isn't the only discovery worth auditing
 
@@ -633,6 +704,13 @@ ships with everything on.
 ```powershell
 Get-SCOMDiscovery -Name '*Windows.Server.10.0*' | Select-Object DisplayName, Enabled | Sort-Object Enabled
 ```
+
+**`Enabled` here reflects the sealed management pack's shipped default, not
+whatever overrides you've layered on top.** A discovery you already
+overrode to `true` (the CPU one above, for instance) can still show
+`Enabled: False` from this cmdlet, because it's reading the original rule,
+not the effective state after your override. Treat this as a list of
+candidates to check for an existing override, not a live status report.
 
 Run against this build's Windows Server management pack, it turned up
 several more disabled-by-default discoveries beyond CPU: **Windows Disk
@@ -695,15 +773,19 @@ depends on is either already imported or included in the same call.
 
 **Check for clustering before you skip the Cluster MP.** If your SQL tier
 sits on an Always On Availability Group, the nodes are very likely also
-Windows Failover Cluster members even if nobody's mentioned it explicitly;
-confirm with:
+Windows Failover Cluster members even if nobody's mentioned it explicitly.
+Don't check this with a SCOM class query: `Microsoft.Windows.Cluster.Node`
+doesn't exist in the management group until the Cluster MP itself is
+imported, so `Get-SCOMClass` returns nothing to query against before
+you've made the decision. Check the nodes directly instead:
 
 ```powershell
-(Get-SCOMClassInstance -Class (Get-SCOMClass -Name 'Microsoft.Windows.Cluster.Node')).Count
+Invoke-Command -ComputerName SQL01 -ScriptBlock { Get-ClusterNode }
+# or, without remoting: Get-Service ClusSvc -ComputerName SQL01
 ```
 
-Non-zero means import the Cluster MP too, even if your SQL role MP alone
-looked sufficient on paper.
+Any result (or a running `ClusSvc`) means import the Cluster MP too, even
+if your SQL role MP alone looked sufficient on paper.
 
 ---
 
@@ -718,6 +800,17 @@ other management pack, using the HTML5 dashboard framework
 loop, and code-reviewed instead of being one-off console clickwork, worth
 doing this way even for a single dashboard, and essential once you're
 building more than one.
+
+**A caveat before you run this verbatim**: the exact sealed management pack
+that defines `HTMLWidgetType`/`HTMLDashboardViewType` can shift between SCOM
+versions, and this build's copy-paste below assumed
+`Microsoft.SystemCenter.Visualization.Library` without independently
+re-confirming it against a freshly exported dashboard. If
+`Import-SCOMManagementPack` complains about an unresolved type on your
+version, build one throwaway dashboard by hand in the web console first,
+run `Export-SCOMManagementPack` on whatever MP it lands in, and copy the
+real `<Reference>` ID/alias/version from that export instead of trusting
+the one below.
 
 Below is one complete, working dashboard: a state rollup, a memory trend
 chart, and an alerts list, scoped to one group from Step 7. Get your group's
@@ -745,19 +838,20 @@ $mpXml = @"
     <Name>SUPERLAB Domain Controllers Dashboard</Name>
     <References>
       <Reference Alias="SCInternal"><ID>Microsoft.SystemCenter.Visualization.Library</ID><Version>10.25.10132.0</Version><PublicKeyToken>31bf3856ad364e35</PublicKeyToken></Reference>
+      <Reference Alias="System"><ID>System.Library</ID><Version>7.5.8501.1</Version><PublicKeyToken>31bf3856ad364e35</PublicKeyToken></Reference>
     </References>
   </Manifest>
-  <Monitoring>
+  <Presentation>
     <Views>
-      <View ID="SUPERLAB.Dashboard.DC.State" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="true">
+      <View ID="SUPERLAB.Dashboard.DC.State" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="false">
         <Category>Operations</Category>
         <WidgetConfiguration><Configuration>$stateConfig</Configuration><Type>HtmlStateWidget</Type></WidgetConfiguration>
       </View>
-      <View ID="SUPERLAB.Dashboard.DC.Memory" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="true">
+      <View ID="SUPERLAB.Dashboard.DC.Memory" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="false">
         <Category>Operations</Category>
         <WidgetConfiguration><Configuration>$memConfig</Configuration><Type>HtmlPerformanceWidget</Type></WidgetConfiguration>
       </View>
-      <View ID="SUPERLAB.Dashboard.DC.Alerts" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="true">
+      <View ID="SUPERLAB.Dashboard.DC.Alerts" Accessibility="Public" Enabled="true" Target="System!System.Entity" TypeID="SCInternal!Microsoft.SystemCenter.HTMLWidgetType" Visible="false">
         <Category>Operations</Category>
         <WidgetConfiguration><Configuration>$alertsConfig</Configuration><Type>HtmlAlertWidget</Type></WidgetConfiguration>
       </View>
@@ -774,7 +868,10 @@ $mpXml = @"
         </DashboardConfiguration>
       </View>
     </Views>
-  </Monitoring>
+    <FolderItems>
+      <FolderItem ElementID="SUPERLAB.Dashboard.DC.Container" Folder="SC!Microsoft.SystemCenter.Monitoring.ViewFolder.Root" />
+    </FolderItems>
+  </Presentation>
   <LanguagePacks><LanguagePack ID="ENU" IsDefault="true"><DisplayStrings>
     <DisplayString ElementID="SUPERLAB.Dashboards.DomainControllers"><Name>SUPERLAB Domain Controllers Dashboard</Name></DisplayString>
     <DisplayString ElementID="SUPERLAB.Dashboard.DC.State"><Name>Domain Controllers - State</Name></DisplayString>
@@ -789,6 +886,20 @@ $outPath = "C:\SCOMBuild\SUPERLAB.Dashboards.DomainControllers.xml"
 [System.IO.File]::WriteAllText($outPath, $mpXml, (New-Object System.Text.UTF8Encoding($false)))
 Import-SCOMManagementPack -Fullname $outPath
 ```
+
+Three details in that XML are easy to get wrong and worth calling out
+explicitly: `<Views>` lives under `<Presentation>`, not `<Monitoring>`,
+schema-validation rejects it in the wrong place; the three widget views
+target the generic `System!System.Entity` class, which means a `System`
+reference to `System.Library` has to be declared alongside the
+visualization one, or import fails on an unresolved type; and without a
+`<FolderItems>` entry parenting the container view under
+`SC!Microsoft.SystemCenter.Monitoring.ViewFolder.Root` (the same folder
+root called out in Step 7), the dashboard imports cleanly but never shows
+up anywhere in the console tree. The three widget views themselves stay
+`Visible="false"`, since they only exist to be referenced by the container
+view's `<Widgets>` list; only the container view needs to be visible and
+parented in a folder.
 
 Open the console and confirm the dashboard appears under Monitoring with a
 populated state table and (after the first performance-collection cycle,
@@ -890,16 +1001,28 @@ Then, back in PowerShell, finish the setup:
 > stop cold, sometimes even after an explicit approval, see the note
 > further down in this step.
 
+(If `Invoke-Sqlcmd` below throws an SSL/certificate trust error instead of
+running, you're on `SqlServer` module v22+, which defaults to encrypting
+the connection; add `-TrustServerCertificate` to each call, or trust the
+instance's certificate properly if that's a real option in your
+environment.)
+
 ```powershell
-# Let the target agents retrieve the gMSA's managed password
+# Let the target agents retrieve the gMSA's managed password. This REPLACES
+# the existing principals list rather than adding to it, so pull the
+# current list first if this gMSA is already in use anywhere else
+$targets = "SQL01","SQL02","SQL03","OPSMGR01" | ForEach-Object { Get-ADComputer -Identity $_ }
+$existing = (Get-ADServiceAccount -Identity "svc-scomsql" -Properties PrincipalsAllowedToRetrieveManagedPassword).PrincipalsAllowedToRetrieveManagedPassword
 Set-ADServiceAccount -Identity "svc-scomsql" -PrincipalsAllowedToRetrieveManagedPassword (
-    "SQL01","SQL02","SQL03","OPSMGR01" | ForEach-Object { Get-ADComputer -Identity $_ }
+    @($existing) + $targets | Select-Object -Unique
 )
 
-# Grant it sysadmin on every SQL instance being discovered/monitored. Do this
-# step interactively; see the warning above and the note below for why it may
-# not run under automation
-Invoke-Sqlcmd -ServerInstance "SQL01" -Query "CREATE LOGIN [MYDOMAIN\svc-scomsql`$] FROM WINDOWS; ALTER SERVER ROLE sysadmin ADD MEMBER [MYDOMAIN\svc-scomsql`$];"
+# Grant it sysadmin on EVERY SQL instance being discovered/monitored, not
+# just one node. Do this step interactively; see the warning above and the
+# note below for why it may not run under automation
+"SQL01","SQL02","SQL03" | ForEach-Object {
+    Invoke-Sqlcmd -ServerInstance $_ -Query "CREATE LOGIN [MYDOMAIN\svc-scomsql`$] FROM WINDOWS; ALTER SERVER ROLE sysadmin ADD MEMBER [MYDOMAIN\svc-scomsql`$];"
+}
 
 # Associate the account with both SQL Run As profiles, scoped to the SQL nodes
 $acct = Get-SCOMRunAsAccount -Name "SQL Discovery Account"
@@ -908,6 +1031,14 @@ $sqlServers = "SQL01","SQL02","SQL03" | ForEach-Object {
 }
 Set-SCOMRunAsProfile -Action Add -Profile (Get-SCOMRunAsProfile -DisplayName "Microsoft SQL Server Discovery Run As Profile") -Account $acct -Instance $sqlServers
 Set-SCOMRunAsProfile -Action Add -Profile (Get-SCOMRunAsProfile -DisplayName "Microsoft SQL Server Monitoring Run As Profile") -Account $acct -Instance $sqlServers
+
+# Approve the account for SECURE distribution to the SQL nodes' own Health
+# Services. Skip this and event 1108 keeps repeating even though the
+# profile association above looks complete: a Run As account's credential
+# doesn't reach a managed computer until it's explicitly approved for
+# distribution to it.
+$sqlHealthServices = $sqlServers
+Set-SCOMRunAsDistribution -RunAsAccount $acct -SecureDistribution -Computer $sqlHealthServices
 
 # Force a fresh discovery attempt on each node
 "SQL01","SQL02","SQL03" | ForEach-Object {
@@ -920,8 +1051,8 @@ Set-SCOMRunAsProfile -Action Add -Profile (Get-SCOMRunAsProfile -DisplayName "Mi
 actual fix:
 
 ```powershell
-Get-WinEvent -LogName "Operations Manager" -ComputerName SQL01 | Where-Object Id -eq 7026   # Health Service logged on the account
-Get-WinEvent -LogName "Operations Manager" -ComputerName SQL01 | Where-Object Id -eq 1109   # All credential references resolved
+Get-WinEvent -ComputerName SQL01 -FilterHashtable @{LogName='Operations Manager'; Id=7026,1109}
+# 7026: Health Service logged on the account   1109: all credential references resolved
 ```
 
 **Two more things to expect, not troubleshoot:**
@@ -967,17 +1098,29 @@ PowerShell authoring path exists for it.
    expected; click **Next** to Summary, where **Create** is available.
 
 **Before designing any check, find out what an anonymous request to the
-target actually returns.** WAAM's default pass/fail is "did the target
-respond within the timeout," and it does **not** fail on a non-2xx status
-code by default. A 401 or a 302 still counts as "answered."
+target actually returns.** WAAM's underlying probe already treats any HTTP
+status code of 400 or above as a failure by default, so a plain `404` or
+`500` doesn't need a special "response should contain" rule to be caught.
+What it does **not** catch by default is a 3xx redirect: anything under
+400, including a `302`, still counts as "answered" and passes. A `401`
+challenge from a Windows-auth-protected page, on the other hand, *is*
+already >= 400 and already fails the default check, which matters because
+it means a reachability-only transaction against such a page will show
+red in SCOM even though the app itself is perfectly healthy, unless you
+give the template real credentials (see below) or explicitly widen the
+accepted status range.
 
 ```powershell
+$url = 'https://your-internal-app.myhomelab.hv.lab/'
 try {
-    $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
-} catch [System.Net.WebException] {
-    $resp = $_.Exception.Response
-    $body = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
-    # inspect $resp.StatusCode and $body before deciding how to build the check
+    $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15 -SkipHttpErrorCheck
+    # inspect $r.StatusCode and $r.Content before deciding how to build the check
+} catch {
+    # In Windows PowerShell 5.1, -SkipHttpErrorCheck doesn't exist and a non-2xx
+    # throws instead; $_.ErrorDetails.Message holds the response body there,
+    # since the underlying response stream is usually already consumed by the
+    # time you'd try to read it directly off $_.Exception.Response.
+    $_.ErrorDetails.Message
 }
 ```
 
@@ -1020,6 +1163,17 @@ other change needed.
 
 If you skipped Step 6 assuming it was optional hardening advice, this is
 the step where that assumption costs you actual time.
+
+**Once it succeeds, restart the System Center Data Access Service
+(`OMSDK`) on every management server in the group**, not just the one you
+ran the command against: the console and PowerShell module both read
+license state through that service, and it caches the pre-license state
+until restarted. At this point in the build that's just `OPSMGR01`; once
+`OPSMGR02`/`03` join in Part two, re-run this against them too.
+
+```powershell
+Restart-Service omsdk -Force
+```
 
 ---
 
@@ -1186,6 +1340,27 @@ double-check step 4's `sslFlags` value landed; a missing
 `SslNegotiateCert` flag is the most common reason IIS never asks for a
 certificate at all.
 
+**If the prompt appears but the card is still rejected, two more things
+specific to this setup are worth checking:**
+
+- **DS Mapper has to be enabled on the actual HTTPS binding**, a flag
+  separate from everything configured above; AD-based certificate mapping
+  silently does nothing without it. Confirm it on the binding itself:
+  ```powershell
+  netsh http show sslcert ipport=0.0.0.0:443
+  # look for: DS Mapper Usage : Enabled
+  ```
+  If it reads `Disabled`, re-add the binding's certificate with the DS
+  Mapper flag set (`netsh http add sslcert ... dsmapperusage=enable`).
+- **TLS 1.3, on by default on Windows Server 2022/2025, can break IIS's
+  app-level client-certificate renegotiation** (`SslNegotiateCert` relies
+  on a TLS 1.2-era renegotiation handshake that TLS 1.3 doesn't support
+  the same way). If certificates worked in testing but stopped after an
+  OS upgrade, or never worked at all on a fresh 2022/2025 box, either set
+  `clientcertnegotiation=enable` explicitly on the binding or disable TLS
+  1.3 for that specific binding, rather than assuming the IIS config
+  above is wrong.
+
 ---
 
 ## Step 14: SSRS, SCOM Reporting, and Application Advisor
@@ -1259,19 +1434,38 @@ New-ADUser -Name "svc-scomrpt-config" -SamAccountName "svc-scomrpt-config" `
 your service-accounts OU → **New → User** → set the name, password, and
 check **Password never expires** → **Finish**.
 
-**SQL (DB grants):**
+**SQL (DB grants):** a server-level login has to exist before you can
+create a database user mapped to it, and (same lesson this build hits
+again later in this step, the hard way, with a different account) a
+login created against one AG node doesn't travel to the others on its
+own, so run the `CREATE LOGIN` on every replica, not just whichever one
+you happen to be connected to.
+
 ```sql
-USE [ReportServer];
-CREATE USER [DOMAIN\svc-scomrpt-config] FOR LOGIN [DOMAIN\svc-scomrpt-config];
+-- Run on every SQL AG replica (SQL01, SQL02, SQL03):
+CREATE LOGIN [DOMAIN\svc-scomrpt-config] FROM WINDOWS;
 
 USE [OperationsManagerDW];
 CREATE USER [DOMAIN\svc-scomrpt-config] FOR LOGIN [DOMAIN\svc-scomrpt-config];
 ALTER ROLE OpsMgrReader ADD MEMBER [DOMAIN\svc-scomrpt-config];
 ```
+
+**The `ReportServer` database doesn't exist yet at this point**, it's
+created later in this step when you run `RSConfigTool.exe` against SSRS
+for the first time. Hold off on this grant until after that:
+
+```sql
+-- Run against the ReportServer catalog AFTER RSConfigTool has created it:
+USE [ReportServer];
+CREATE USER [DOMAIN\svc-scomrpt-config] FOR LOGIN [DOMAIN\svc-scomrpt-config];
+```
+
 **GUI:** SQL Server Management Studio → Object Explorer → **Databases →
 OperationsManagerDW → Security → Users** → right-click → **New User...** →
 set **User name** / **Login name** to the account → OK → right-click the
 new user → **Properties → Membership** → check **OpsMgrReader** → OK.
+(If the login doesn't exist yet on this node, SSMS's New User dialog will
+offer to create it for you rather than erroring outright.)
 
 **The `OperationsManagerDW` grant is the one that's easy to skip and the
 one this whole step exists to make sure you don't.** `OpsMgrReader` alone
@@ -1285,6 +1479,16 @@ validation:
 Get-CimInstance -Namespace "root\Microsoft\SqlServer\ReportServer\RS_SSRS\V16\Admin" `
     -ClassName MSReportServer_ConfigurationSetting | Select-Object InstanceName, SiteName
 ```
+
+**`RS_SSRS\V16` is this build's SSRS 2022 instance name and WMI version
+specifically**, not a universal path: SSRS 2019 exposes the same
+provider under `RS_SSRS\V15`, a differently-named instance changes the
+`RS_SSRS` segment too, and Power BI Report Server uses its own,
+differently-versioned namespace entirely. Every `Get-CimInstance` call
+to this namespace later in this step carries the same assumption; adjust
+the version segment to match whatever `Get-CimInstance -Namespace
+"root\Microsoft\SqlServer\ReportServer" -List` actually reports on your
+box before copying these commands verbatim.
 
 ### The core gotcha: run every SSRS config step as a genuine logon of the target account
 
@@ -1319,6 +1523,22 @@ Invoke-Command -ComputerName localhost -Credential $cred -ScriptBlock {
 LSA logon for that account, enough for the correct DPAPI context,
 **without an RDP/console session.** Apply this to every step below that
 touches an encrypted value.
+
+**This only works if `svc-scomrpt-config` can actually authenticate the
+WinRM session and reach the WMI namespace, and a freshly-created standard
+user can't do either by default.** WinRM remoting needs the account to be
+a local administrator (or in `Remote Management Users`, plus explicit
+rights on this specific WMI namespace) on the box, and
+`root\Microsoft\SqlServer\ReportServer\...\Admin` is itself an
+administrators-only namespace. Grant the account **temporary** local
+admin rights on this server before running any of the commands below, and
+pull the grant back out once this step is done:
+
+```powershell
+Add-LocalGroupMember -Group 'Administrators' -Member 'DOMAIN\svc-scomrpt-config'
+# ... run the config steps below ...
+Remove-LocalGroupMember -Group 'Administrators' -Member 'DOMAIN\svc-scomrpt-config'
+```
 
 ### Configure SSRS: database, URLs, and the Unattended Execution Account
 
@@ -1359,6 +1579,17 @@ Invoke-CimMethod -InputObject $cfg -MethodName ReserveUrl -Arguments @{
 # Restart to pick up a newly-set virtual directory - expect a transient 503 for ~10-20s
 Restart-Service SQLServerReportingServices -Force
 ```
+
+**`ReserveUrl` alone doesn't bind a certificate to the port; it only
+reserves the HTTP.SYS namespace.** The reason this works here without an
+extra `CreateSSLCertificateBinding` call is that Step 5's catch-all
+`0.0.0.0:443` sslcert binding (the one bound to the
+`opsmgr.myhomelab.hv.lab` certificate for the web console) already covers
+this port. If you're setting SSRS up on a box that never did Step 5's
+binding work, call
+`$cfg.CreateSSLCertificateBinding` (or `netsh http add sslcert`) yourself
+first, or this `ReserveUrl` call will reserve the namespace but TLS
+negotiation on it will still fail.
 
 That lands the two SSRS endpoints at
 `https://opsmgr.myhomelab.hv.lab/ReportServer/` (the web service, used by
@@ -1407,24 +1638,33 @@ Error: CheckHttpAddressResponse failed: ... (401) Unauthorized.
 OM component OMREPORTING is not valid to install on this box.
 ```
 
-...even though SSRS itself is fully healthy. This is the same class of
-NTLM loopback/back-connection protection (KB896861) behind Step 5's fix
-#3, but a **different registry value**: this one lives under
-`HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0`, not the plain `Lsa`
-key from Step 5. Setting one does not set the other. The management
-server's real computer name (`OPSMGR01`) is automatically exempt from
-loopback protection, but the Reporting installer validates against a
-*different* FQDN alias (the console name from Step 1, e.g.
+...even though SSRS itself is fully healthy. This is the exact same
+NTLM loopback/back-connection protection (KB896861) and the exact same
+`HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0\BackConnectionHostNames`
+value behind Step 5's fix #3, just tripped by a different consumer: the
+management server's real computer name (`OPSMGR01`) is automatically
+exempt from loopback protection, but the Reporting installer validates
+against a *different* FQDN alias (the console name from Step 1, e.g.
 `opsmgr.myhomelab.hv.lab`). Windows silently refuses to send NTLM
-credentials to that alias from a same-box process.
+credentials to that alias from a same-box process. **If you already added
+this hostname to `BackConnectionHostNames` back in Step 5, this specific
+failure shouldn't recur**; the walkthrough below assumes you're hitting
+it fresh, e.g. on a second management server that never went through
+Step 5's web-console fix, or because the earlier fix only covered a
+different hostname than the Reporting installer happens to validate
+against.
 
 Confirm before fixing: compare identical requests, varying only the
 hostname (short name should succeed, FQDN alias should 401):
 
 ```powershell
+$req1 = [System.Net.HttpWebRequest]::Create("https://opsmgr:443/ReportServer")
+$req1.Credentials = [System.Net.CredentialCache]::DefaultCredentials
+try { ($req1.GetResponse()).StatusCode } catch { $_.Exception.Message }   # expect 200, via the short name
+
 $req2 = [System.Net.HttpWebRequest]::Create("https://opsmgr.myhomelab.hv.lab:443/ReportServer")
 $req2.Credentials = [System.Net.CredentialCache]::DefaultCredentials
-try { ($req2.GetResponse()).StatusCode } catch { $_.Exception.Message }   # expect 401
+try { ($req2.GetResponse()).StatusCode } catch { $_.Exception.Message }   # expect 401, via the FQDN alias
 ```
 
 The fix, PowerShell/registry only, there's no GUI path for this one
@@ -1434,7 +1674,7 @@ a manual version of the same write):
 ```powershell
 $lsaPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"
 $existing = (Get-ItemProperty -Path $lsaPath -Name BackConnectionHostNames -ErrorAction SilentlyContinue).BackConnectionHostNames
-$hostnames = @($existing) + @("opsmgr.myhomelab.hv.lab") | Select-Object -Unique
+$hostnames = @($existing) + @("opsmgr.myhomelab.hv.lab") | Where-Object { $_ } | Select-Object -Unique
 New-ItemProperty -Path $lsaPath -Name BackConnectionHostNames -Value $hostnames -PropertyType MultiString -Force
 ```
 
@@ -1460,9 +1700,15 @@ C:\<path-to-media>\Setup.exe /silent /install /components:OMReporting `
 **`/DataReaderUser` is the correct switch name.** A similar-looking
 `/DataReaderAccountUser` is silently ignored (no error, it just never
 registers as present in the log), a classic copy-paste trap from older
-SCOM documentation. Expect ~10-15 minutes end to end: the MSI is fast, but
-the post-install step republishes the entire built-in report catalog,
-hundreds of log lines, one every few seconds, don't kill it early.
+SCOM documentation. Note there's deliberately no `/DataReaderPassword`
+above: that switch exists for a regular Data Reader account, but this
+build's Data Reader is the `svc-scomdw$` gMSA, and a gMSA has no password
+you ever handle, AD manages and rotates it on its own, so leaving the
+switch out is correct here, not an oversight. If you're using a regular
+account instead of a gMSA for this role, you'll need to add it back.
+Expect ~10-15 minutes end to end: the MSI is fast, but the post-install
+step republishes the entire built-in report catalog, hundreds of log
+lines, one every few seconds, don't kill it early.
 
 If you skipped the up-front grant, opening any report now fails with a
 generic `Cannot initialize report (rsProcessingAborted)`. The real reason
@@ -1733,9 +1979,26 @@ Everything above stood up a single management server, `OPSMGR01`, and it
 carried the whole environment on its own for a couple of weeks. The steps
 below turn that into a real 3-node deployment: `OPSMGR02` and `OPSMGR03`
 already joined the same management group the same way `OPSMGR01`'s own
-install did (`setup.exe /components:OMServer` against the same operational
-database, not repeated here since it's identical to Step 1 minus the
-database-creation prompts). What follows is everything after that point.
+install did, not repeated step-by-step here since it's identical to Step 1
+minus the database-creation prompts. `/components:OMServer` alone is just
+the component selector, not a complete silent install on its own; the
+actual unattended command needs `/silent /install` plus the same
+SQL/database/account switches Step 1 covers interactively, e.g.:
+
+```powershell
+Setup.exe /silent /install /components:OMServer `
+  /ManagementGroupName:SUPERLAB /SqlServerInstance:SQLAGL01 `
+  /DatabaseName:OperationsManager /DWSqlServerInstance:SQLAGL01 `
+  /DWDatabaseName:OperationsManagerDW /ActionAccountUser:<domain>\<account> `
+  /ActionAccountPassword:<password> /DASAccountUser:<domain>\<account> `
+  /DASAccountPassword:<password> /AcceptEndUserLicenseAgreement:1
+```
+
+Adjust the account switches to match whatever you accepted interactively
+in Step 1 (this build left the action account at its Local System/
+computer-account default, in which case the `ActionAccountUser`/
+`ActionAccountPassword` pair isn't needed at all). What follows below is
+everything after both new nodes are already joined.
 
 **What you'll end up with**:
 
@@ -1877,37 +2140,57 @@ the one remaining node in the pool also goes down.
 ```powershell
 Import-Module OperationsManager
 
-# Map HealthService class-instance GUIDs to names (pool Members are NOT
-# ManagementServer objects, a common trap if you try Get-SCOMManagementServer here)
-$hsMap = @{}
-Get-SCOMClassInstance -Class (Get-SCOMClass -Name 'Microsoft.SystemCenter.HealthService') |
-    ForEach-Object { $hsMap[$_.Id.ToString()] = @{Name=$_.DisplayName; Health=$_.HealthState} }
-
+# Pool Members are NOT ManagementServer objects, a common trap if you try
+# Get-SCOMManagementServer here; they're the HealthService class instances
+# directly, which already carry DisplayName/HealthState, so there's no
+# separate class-instance lookup needed.
 $pool = Get-SCOMResourcePool -DisplayName "Notifications Resource Pool"
-$pool.Members | ForEach-Object {
-    $info = $hsMap[$_.Name.ToString()]
-    if ($info) { "$($info.Name)  [HealthState: $($info.Health)]" }
-}
+$pool.Members | Select-Object DisplayName, HealthState
 ```
 
 You should see all of your management servers listed, all
 `HealthState: Success`. Then confirm the actual channel/subscription is
-still enabled and pointed where you expect:
+still enabled:
 
 ```powershell
-Get-SCOMNotificationChannel | Select-Object Name, DeliveryProtocol, Endpoint
 Get-SCOMNotificationSubscription | Select-Object Name, Enabled
 ```
 
-## Step 17: Make sure the management servers monitor each other
+(`Get-SCOMNotificationChannel`'s object model varies more between SCOM
+versions than most other cmdlets here; if `DeliveryProtocol`/`Endpoint`
+aren't valid properties on yours, pipe the channel object to
+`Format-List *` once to see what your version actually exposes, rather
+than assuming those two names are universal.) **If you haven't configured
+a real notification channel yet** (this build hadn't, at this point, see
+"What's next" at the end of this post), there's nothing to verify here
+beyond pool membership; come back to the subscription check once a
+channel actually exists.
 
-If you built your monitoring groups (functional groups, dashboards, etc.)
-before adding the 2nd and 3rd management servers, check whether your
-group-membership rules were scoped by hostname regex; if so, they
-probably only match the original server, meaning your new management
-servers aren't being monitored by their own management group. A
-monitoring platform that can't see its own second and third nodes isn't
-actually resilient, just larger.
+## Step 17: Make sure the management servers show up in your own functional groups
+
+**One correction up front**: group membership doesn't control whether a
+management server (or any agent) is actually *monitored*; every agent in
+the management group is monitored regardless of which custom groups it
+does or doesn't belong to. What group membership *does* control is which
+dashboards, views, and override scopes a server shows up in. This build's
+Step 7 groups (Domain Controllers, SQL Servers, MECM, WSUS, RDS, Core
+Infrastructure) never had a pattern that matched an `OPSMGR*` hostname at
+all, on any server count, so this was never really about the 2nd and 3rd
+management servers specifically missing a membership refresh: none of the
+management servers, including the original one, were ever going to show
+up in these particular groups or their dashboards. If you want them
+visible somewhere, either add a management-server-specific group with its
+own pattern, or accept that they'll only ever show up in the console's
+built-in Management Server views, not your custom ones.
+
+If you built your own monitoring groups before adding the 2nd and 3rd
+management servers and scoped them by hostname regex for some *other*
+server role (not the management servers themselves), still check whether
+that pattern actually matches your new servers' names; a pattern tied to
+the original single-server naming convention can easily miss the two new
+ones for reasons unrelated to this specific gotcha. A dashboard or
+override scope that can't see its own second and third nodes isn't
+actually covering the whole deployment, just a larger slice of it.
 
 If your group's discovery is a hand-authored, **unsealed** management
 pack (common if you built it with a `GroupPopulator` discovery and a
@@ -1979,6 +2262,20 @@ rather run this on nginx/HAProxy on a dedicated VM instead.
 Every backend node needs to present the **same** certificate for the
 load-balanced hostname, plus (optionally) its own individual name, so
 the same cert works whether someone hits the VIP or a node directly.
+**Include `opsmgr.myhomelab.hv.lab` in the SAN list too**, the Step 1
+console alias, not just the three nodes' own names: SSRS, Application
+Advisor, and Application Diagnostics from Step 14 are all published on
+that name against OPSMGR01's catch-all binding, and 18b below replaces
+that binding's certificate on every node, including OPSMGR01. Leave that
+name out of the SAN list and the moment 18b lands, browsers hitting
+`opsmgr.myhomelab.hv.lab` get a certificate-name mismatch warning, or an
+outright failure for any client that enforces SAN matching strictly,
+breaking those three endpoints. (If you'd rather not touch a working
+certificate at all, the alternative is to leave OPSMGR01's catch-all
+binding on its original Step 1 certificate and only add the two new
+SNI-specific bindings to it in 18b instead, but that means special-casing
+OPSMGR01 out of the script below; this build just adds the name to the
+SAN list and lets the same script run unmodified on every node.)
 
 ```powershell
 # On one node, e.g. MS2:
@@ -2000,6 +2297,7 @@ OID=1.3.6.1.5.5.7.3.1
 [Extensions]
 2.5.29.17 = "{text}"
 _continue_ = "dns=scom-console.myhomelab.hv.lab&"
+_continue_ = "dns=opsmgr.myhomelab.hv.lab&"
 _continue_ = "dns=opsmgr01.myhomelab.hv.lab&"
 _continue_ = "dns=opsmgr02.myhomelab.hv.lab&"
 _continue_ = "dns=opsmgr03.myhomelab.hv.lab&"
@@ -2035,26 +2333,56 @@ it breaks a cert-pinning or SAN-validation check if you ever add one.
 
 Each node needs three HTTPS bindings on port 443: a default (non-SNI)
 catch-all, one for its own name, and one for the load-balanced name,
-all using the shared certificate:
+all using the shared certificate.
+
+**Two things that will throw if you run this blindly.** First,
+`netsh http add sslcert` and IIS's own
+`(Get-WebBinding ...).AddSslCertificate()` are two different ways of doing
+the same underlying bind; running both against the same `ipport` creates
+the same http.sys entry twice, and the second call fails. Pick one;
+below uses the `New-WebBinding`/`AddSslCertificate` path throughout and
+skips `netsh add sslcert` entirely, falling back to `netsh update sslcert`
+only where a binding already exists. Second, **on OPSMGR01 specifically**,
+Step 5 already created exactly this default (non-SNI) `0.0.0.0:443`
+binding and the blank-host-header site binding, using the original Step 1
+certificate; re-running the "create" calls below against OPSMGR01 fails
+because those bindings already exist. The script below checks for an
+existing binding/cert before deciding whether to add or update:
 
 ```powershell
 Import-Module WebAdministration
 $thumb = '7EE4F90AA82F3144B37338E19CF0DDF1094B1892'
 $ownName = "$($env:COMPUTERNAME.ToLower()).myhomelab.hv.lab"
 
+function Set-OrAddSslBinding($hostHeader, $sslFlags) {
+    $existing = Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader $hostHeader -ErrorAction SilentlyContinue
+    if (-not $existing) {
+        New-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader $hostHeader -SslFlags $sslFlags
+        $existing = Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader $hostHeader
+    }
+    if ($sslFlags -eq 0) {
+        # Non-SNI: http.sys binds the cert to the ipport, not the site binding itself;
+        # update in place if a cert is already bound there (true on OPSMGR01 from Step 5),
+        # otherwise add it fresh.
+        $current = netsh http show sslcert ipport=0.0.0.0:443
+        if ($LASTEXITCODE -eq 0 -and $current -match 'Certificate Hash') {
+            netsh http update sslcert ipport=0.0.0.0:443 certhash=$thumb appid='{00000000-0000-0000-0000-000000000000}' certstorename=MY
+        } else {
+            $existing.AddSslCertificate($thumb, 'My')
+        }
+    } else {
+        $existing.AddSslCertificate($thumb, 'My')
+    }
+}
+
 # Default (non-SNI) binding, catches localhost and anything else
-netsh http add sslcert ipport=0.0.0.0:443 certhash=$thumb `
-    appid='{00000000-0000-0000-0000-000000000000}' certstorename=MY
-New-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader '' -SslFlags 0
-(Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader '').AddSslCertificate($thumb, 'My')
+Set-OrAddSslBinding -hostHeader '' -sslFlags 0
 
 # Own-name SNI binding
-New-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader $ownName -SslFlags 1
-(Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader $ownName).AddSslCertificate($thumb, 'My')
+Set-OrAddSslBinding -hostHeader $ownName -sslFlags 1
 
 # Load-balanced-name SNI binding, the one the proxy actually routes to
-New-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader 'scom-console.myhomelab.hv.lab' -SslFlags 1
-(Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443 -HostHeader 'scom-console.myhomelab.hv.lab').AddSslCertificate($thumb, 'My')
+Set-OrAddSslBinding -hostHeader 'scom-console.myhomelab.hv.lab' -sslFlags 1
 ```
 
 If you haven't already fixed IIS's other Windows-Integrated-Auth
@@ -2141,15 +2469,41 @@ actually needs it.
 Point your load-balanced hostname (`scom-console.myhomelab.hv.lab`) at the VIP,
 not at any individual node.
 
+**A Kerberos gap worth knowing about, not necessarily fixing.** Neither
+`opsmgr.myhomelab.hv.lab` (Step 1) nor `scom-console.myhomelab.hv.lab`
+has an `HTTP/` SPN registered against anything, so Windows Integrated
+Auth to either name falls back to NTLM rather than negotiating Kerberos.
+That's silent and the sign-in still works, so it's easy to never notice,
+but NTLM doesn't support credential delegation and authenticates per
+connection rather than per session, which matters more as this console
+sees more concurrent users. Getting real Kerberos working across three
+independent IIS nodes answering the same name needs a shared identity
+all three app pools run as (a gMSA works well here), `useAppPoolCredentials`
+enabled on that identity, and the `HTTP/scom-console.myhomelab.hv.lab`
+SPN registered against that one shared identity, not against any
+individual node's computer account. Out of scope for this build, but
+worth a deliberate decision rather than an accidental one if delegation
+or scale ever becomes a real requirement.
+
 ### 18f. Verify
+
+`-SkipCertificateCheck` is a PowerShell 7+ parameter; Windows PowerShell
+5.1 doesn't have it, use
+`[System.Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}`
+there instead if you're on 5.1. Either way, a `401` response makes
+`Invoke-WebRequest` **throw**, not return a response object, so wrap the
+calls to actually see the status code rather than just an unhandled
+exception:
 
 ```powershell
 # From a client machine, direct to one node (sanity check, should return
 # a 401 Unauthorized, the normal Windows-Auth challenge, not an error):
-Invoke-WebRequest https://opsmgr01.myhomelab.hv.lab/OperationsManager/ -SkipCertificateCheck
+try { Invoke-WebRequest https://opsmgr01.myhomelab.hv.lab/OperationsManager/ -SkipCertificateCheck }
+catch { $_.Exception.Response.StatusCode }   # expect: Unauthorized
 
 # Through the proxy, should return the identical 401:
-Invoke-WebRequest https://scom-console.myhomelab.hv.lab/OperationsManager/ -SkipCertificateCheck
+try { Invoke-WebRequest https://scom-console.myhomelab.hv.lab/OperationsManager/ -SkipCertificateCheck }
+catch { $_.Exception.Response.StatusCode }   # expect: Unauthorized
 ```
 
 If the direct request succeeds but the proxied one fails with a TLS-layer
