@@ -62,5 +62,7 @@ next one starts:
    — the design, the constraints, and what could still stop it
 2. [Before the First Nested ESXi — Shutting Down Hyper-V, a Second Boot Entry, and the Pilot Plan]({% post_url 2026-11-18-vsphere9-pilot-prep %})
    — the runbook: a graceful Hyper-V shutdown, the software on hand, and the two pilot gates
+3. [Upgrading Workstation, Adding a Second Boot Entry, and Running the Pilot]({% post_url 2026-11-20-vsphere9-workstation-bcd-recovery-usb %})
+   — the runbook carried out: a recovery key, the hypervisor that wouldn't stay off, both gates passed, and the round trip back to Hyper-V
 
 New posts will be added here as the build progresses.
