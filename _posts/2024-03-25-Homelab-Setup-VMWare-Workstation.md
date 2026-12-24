@@ -60,5 +60,7 @@ next one starts:
 
 1. [A Second Lab on the Same Box — Mapping the vSphere 9 / VCF 9 Nested Lab]({% post_url 2026-11-15-vsphere9-lab-introduction %})
    — the design, the constraints, and what could still stop it
+2. [Before the First Nested ESXi — Shutting Down Hyper-V, a Second Boot Entry, and the Pilot Plan]({% post_url 2026-11-18-vsphere9-pilot-prep %})
+   — the runbook: a graceful Hyper-V shutdown, the software on hand, and the two pilot gates
 
 New posts will be added here as the build progresses.
