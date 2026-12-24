@@ -331,3 +331,93 @@
   category: WEF01 SIEM Pipeline
   caption: "DNS debug logs landing the same type-first way: LogDrop\\DNS\\DC01\\dns"
   post: /posts/wef01-siem-pipeline-howto/
+
+- file: pilotesxi1-loader-epyc3251.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "ESXi 9.1.1 boot loader inside Workstation 26H1u1, recognizing the EPYC 3251"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi1-installer-welcome.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "The ESXi 9.1.1 installer reaches its Welcome screen inside Workstation: no boot-time CPU stop"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi1-installer-nvme-disk.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "ESXi 9.1.1 installer finding the 64 GiB virtual NVMe disk"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi1-cpu-support-warning.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "Gate 1: first-gen EPYC gets a CPU_SUPPORT warning (KB 82794), not a hard stop"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi1-dcui-installed.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "PILOTESXI1 installed and booted: ESXi 9.1.1, nested on the EPYC 3251"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi2-cpu-support-warning.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "PILOTESXI2: the same CPU_SUPPORT warning, the same Enter to continue"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi2-confirm-install.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "PILOTESXI2 past the warning: Confirm Install on its virtual NVMe disk"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilotesxi2-boot-9.1.1.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "PILOTESXI2 booting the installed ESXi 9.1.1.0100.25782009"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-hostclient-nestedtest1-poweredon.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "Host Client on PILOTESXI1: NESTEDTEST1 powered on next to PG-VLAN60, console still black. Powered on isn't proof of running code"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-nestedtest1-pxe-firmware.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "Gate 1 finished: a VM inside nested ESXi runs its BIOS and PXE ROM, three levels deep on one EPYC 3251"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-freebsd151-distsets-not-found.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "The one wrong turn: FreeBSD 15.1 disc1 has no distribution sets, so the installer asks for a network"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-freebsd151-pkgbase-offline-install.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "FreeBSD 15.1 installing offline as pkgbase packages (214 of them) inside NESTEDTEST1, a VM on nested ESXi 9.1.1"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-freebsd151-first-boot-login.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "First boot of FreeBSD 15.1 from its own disk, two levels of virtualization down: SSH host keys generated, login prompt"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-freebsd151-hw-cpu-hypervisor.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "FreeBSD 15.1 sees VMware as its hypervisor and the real AMD EPYC 3251 underneath: 2 vCPU, 2 GB"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: pilot-freebsd151-hw-devices.png
+  platform: VMware
+  category: vSphere 9 Pilot
+  caption: "Device detection in the nested FreeBSD guest: PVSCSI, VMXNET3 (DHCP 192.168.111.130), the 10 GB GPT disk"
+  post: /posts/vsphere9-workstation-bcd-recovery-usb/
