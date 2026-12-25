@@ -421,3 +421,39 @@
   category: vSphere 9 Pilot
   caption: "Device detection in the nested FreeBSD guest: PVSCSI, VMXNET3 (DHCP 192.168.111.130), the 10 GB GPT disk"
   post: /posts/vsphere9-workstation-bcd-recovery-usb/
+
+- file: fbsdrtr1-installer-welcome.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "FreeBSD 15.1 installer on FBSDRTR1, captured over VNC from the host"
+  post: /posts/vsphere9-infra-freebsd-router/
+
+- file: fbsdrtr1-keyboard-test.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "Keyboard-mapping test over VNC before typing anything long: quotes, braces, pipe, backslash and the shifted symbols all arrive intact"
+  post: /posts/vsphere9-infra-freebsd-router/
+
+- file: fbsdrtr1-installerconfig-sha256.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "installerconfig typed in as a heredoc over VNC; its SHA-256 matches the host copy"
+  post: /posts/vsphere9-infra-freebsd-router/
+
+- file: fbsdrtr1-pkgbase-install-running.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "Scripted bsdinstall at package 122 of 214, installing pkgbase offline from the disc"
+  post: /posts/vsphere9-infra-freebsd-router/
+
+- file: fbsdrtr1-install-complete.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "Scripted bsdinstall finished from the offline pkgbase repo: INSTALL-RC=0"
+  post: /posts/vsphere9-infra-freebsd-router/
+
+- file: fbsdrtr1-first-boot.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "FBSDRTR1 first boot from disk: SSH host keys generated, the fingerprint later pinned for SSH"
+  post: /posts/vsphere9-infra-freebsd-router/
