@@ -64,5 +64,7 @@ next one starts:
    — the runbook: a graceful Hyper-V shutdown, the software on hand, and the two pilot gates
 3. [Upgrading Workstation, Adding a Second Boot Entry, and Running the Pilot]({% post_url 2026-11-20-vsphere9-workstation-bcd-recovery-usb %})
    — the runbook carried out: a recovery key, the hypervisor that wouldn't stay off, both gates passed, and the round trip back to Hyper-V
+4. [Building the Router: FreeBSD, VLAN Trunks, and NAT]({% post_url 2026-11-21-vsphere9-infra-freebsd-router %})
+   — FBSDRTR1: a keyboard-free scripted install over VNC, 802.1Q VLAN subinterfaces step by step, pf, and tagging and NAT checked before any other VM existed
 
 New posts will be added here as the build progresses.
