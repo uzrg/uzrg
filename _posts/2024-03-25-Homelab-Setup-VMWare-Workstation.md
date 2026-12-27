@@ -66,5 +66,7 @@ next one starts:
    — the runbook carried out: a recovery key, the hypervisor that wouldn't stay off, both gates passed, and the round trip back to Hyper-V
 4. [Building the Router: FreeBSD, VLAN Trunks, and NAT]({% post_url 2026-11-21-vsphere9-infra-freebsd-router %})
    — FBSDRTR1: a keyboard-free scripted install over VNC, 802.1Q VLAN subinterfaces step by step, pf, and tagging and NAT checked before any other VM existed
+5. [Building the Domain Controller: Active Directory, DNS, NTP and a Lab CA]({% post_url 2026-11-21-vsphere9-infra-r1dc1 %})
+   — R1DC1: an unattended Windows Server 2025 install, VLAN 40 tagged inside the guest, a new forest with DNS, NTP and an Enterprise Root CA
 
 New posts will be added here as the build progresses.
