@@ -457,3 +457,21 @@
   category: vSphere 9 Build
   caption: "FBSDRTR1 first boot from disk: SSH host keys generated, the fingerprint later pinned for SSH"
   post: /posts/vsphere9-infra-freebsd-router/
+
+- file: r1dc1-setup-unattended.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "Windows Server 2025 Setup reading autounattend.xml from a second CD built with IMAPI2FS: no questions asked"
+  post: /posts/vsphere9-infra-r1dc1/
+
+- file: r1dc1-firstlogon-no-setup64.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "The first-logon script couldn't find setup64.exe: Workstation 26's Tools ISO only ships setup.exe"
+  post: /posts/vsphere9-infra-r1dc1/
+
+- file: r1dc1-promotion-complete.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "dcpromo.log: the new forest myhomelab.vm.lab is done and waiting for its reboot"
+  post: /posts/vsphere9-infra-r1dc1/
