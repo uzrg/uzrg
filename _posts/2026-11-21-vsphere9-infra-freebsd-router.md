@@ -78,9 +78,8 @@ once, and FreeBSD splits them into **VLAN subinterfaces**, one per VLAN,
 each with its own gateway address. Section 4 walks through it step by
 step, since it's the part most worth spelling out the first time.
 
-As in the rest of the series, an AI agent (Claude Code, running on the
-server) did the hands-on work and kept the log. The lab's owner made
-the decisions.
+As in the rest of the series, an AI agent did the hands-on work and kept
+the log. The lab's owner made the decisions.
 
 ## 1. Two surprises before the first command
 
