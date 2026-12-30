@@ -475,3 +475,21 @@
   category: vSphere 9 Build
   caption: "dcpromo.log: the new forest myhomelab.vm.lab is done and waiting for its reboot"
   post: /posts/vsphere9-infra-r1dc1/
+
+- file: r1adfs1-idp-signon-page.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "ADFS IdP-initiated sign-on page on sts.myhomelab.vm.lab, with no certificate warning: its certificate comes from the lab CA"
+  post: /posts/vsphere9-infra-r1adfs1/
+
+- file: r1adfs1-forms-login.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "ADFS forms sign-in: the user types their AD UPN and password into ADFS, never into the application"
+  post: /posts/vsphere9-infra-r1adfs1/
+
+- file: r1adfs1-signed-in.png
+  platform: VMware
+  category: vSphere 9 Build
+  caption: "Signed in as the test user on the IdP-initiated page; with an application, ADFS would now send it a token"
+  post: /posts/vsphere9-infra-r1adfs1/
