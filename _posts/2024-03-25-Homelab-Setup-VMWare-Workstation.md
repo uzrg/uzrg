@@ -68,5 +68,7 @@ next one starts:
    — FBSDRTR1: a keyboard-free scripted install over VNC, 802.1Q VLAN subinterfaces step by step, pf, and tagging and NAT checked before any other VM existed
 5. [Building the Domain Controller: Active Directory, DNS, NTP and a Lab CA]({% post_url 2026-11-21-vsphere9-infra-r1dc1 %})
    — R1DC1: an unattended Windows Server 2025 install, VLAN 40 tagged inside the guest, a new forest with DNS, NTP and an Enterprise Root CA
+6. [Building the Federation Server: ADFS for Single Sign-On]({% post_url 2026-11-21-vsphere9-infra-r1adfs1 %})
+   — R1ADFS1: an ADFS farm for single sign-on that runs under a gMSA with a TLS certificate from the lab CA, client-side tests and the three errors found along the way
 
 New posts will be added here as the build progresses.
